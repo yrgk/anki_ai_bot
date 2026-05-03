@@ -1,6 +1,5 @@
 import telebot
 
-import anki_service
 import llm_service
 from config import CONFIG
 
@@ -15,17 +14,8 @@ def send_welcome(message):
 
 @bot.message_handler(func=lambda message: True)
 def answer(message):
-    card_data = llm_service.make_card_topics(message.text)
-    title = card_data['title']
-    card_topics = card_data['cards']
+    response = llm_service.ask_agent(message.text)
 
-    for topic in card_topics:
-        response = anki_service.upload_card(topic['q'], topic['a'], title)
-        if response['error'] != None:
-            bot.reply_to(message, f'Произошла ошибка с созданием карты! error: {response['error']}')
-
-    anki_service.sync()
-
-    bot.reply_to(message, f'Создано {len(card_topics)} карточек для колоды {title}')
+    bot.reply_to(message, response)
 
 bot.infinity_polling()

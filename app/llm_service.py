@@ -12,36 +12,119 @@ client = OpenAI(
 )
 
 
-def make_card_topics(question: str) -> list[dict]:
-    decks = anki_service.get_deck_names()
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "create_deck",
+            "description": "Создать новую колоду",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Название колоды, например, Английский язык"}
+                },
+                "required": ["title"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_and_upload_cards",
+            "description": "Добавить карты в уже существующую колоду",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "base_topic": {"type": "string", "description": "Общая тема для карточек"},
+                    "deck_title": {"type": "string", "description": "Название колоды, куда надо добавить карточки"},
+                },
+                "required": ["base_topic", "deck_title"]
+            }
+        }
+    },
+]
 
-    prompt = f'''
-Ты — эксперт по методике интервальных повторений и созданию учебных материалов для Anki. Твоя задача —  трансформировать тему в список из атомарных флеш-карточек.
 
-### Названия колод:
-Для поля title выбери только одно наиболее подходящее из этих: {decks['result']}
-
-### Правила создания карточек:
-1. **Атомарность**: Одна карточка — один конкретный факт. Не создавай перегруженные вопросы.
-2. **Формат ответа**: Отвечай СТРОГО в формате JSON-массива объектов. Не добавляй лишнего текста до или после JSON.
-3. **Структура JSON**: [ {{"q": "вопрос", "a": "ответ"}} ]
-4. **Язык**: Используй тот же язык, на котором введена тема, если не указано иное.
-5. **Типы вопросов**: Используй прямые вопросы, задания "заполни пропуск" или перевод (если это касается языков).
-6. **Качество**: Ответы должны быть краткими и точными.
-
-### Пример выхода:
-{{
-    title: География
-    cards: [
-    {{"q": "В каком году произошла Великая французская революция?", "a": "1789"}},
-    {{"q": "Столица Австралии — это...", "a": "Канберра"}}
+def ask_agent(question: str):
+    messages = [
+        {"role": "system", "content": "Отвечай кратко и давай отчет по тому, что сделано, не пытайся продолжить диалог."},
+        {"role": "user", "content": question},
     ]
-}}
-'''
 
+    response = client.chat.completions.create(
+        model="openai/gpt-4.1-nano",
+        messages=messages,
+        tools=tools,
+        tool_choice='auto',
+        max_tokens=1000
+    )
+
+    response_message = response.choices[0].message
+    tool_calls = response_message.tool_calls
+    print(tool_calls)
+
+    if tool_calls:
+        messages.append(response_message)
+
+        for tool_call in tool_calls:
+            function_name = tool_call.function.name
+
+            if function_name == "create_deck":
+                args = json.loads(tool_call.function.arguments)
+                result = anki_service.create_deck(args['title'])
+                print('result:', result)
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": result
+                })
+
+            elif function_name == "create_and_upload_cards":
+                args = json.loads(tool_call.function.arguments)
+                result = anki_service.create_and_upload_cards(args['base_topic'], args['deck_title'])
+                print(result)
+
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": result
+                })
+
+        final_response = client.chat.completions.create(
+            model="openai/gpt-4.1-nano",
+            messages=messages
+        )
+        return final_response.choices[0].message.content
+
+    return response_message.content
+
+
+def make_card_topics(base_topic: str, deck_title:str) -> list[dict]:
+    deck_titles = anki_service.get_deck_names()
+    print(deck_titles)
+
+    prompt = f"""
+Твоя задача — извлечь факты из темы и представить их в виде атомарных карточек Anki.
+
+### ПРАВИЛА:
+1. **Атомарность**: 1 карточка = 1 минимальный факт. Если концепция сложная, разбей её на несколько вопросов.
+2. **Выбор колоды**: В поле "title" запиши наиболее похожее на "{deck_title}" название ТОЛЬКО из предоставленного списка: {deck_titles}.
+3. **Типы формулировок**: Используй активное вспоминание (вопросы) и Cloze-удаления (пропуски "...").
+4. **Формат**: Выдавай СТРОГО чистый JSON. Без markdown-разметки (без ```json), без вступлений и пояснений.
+
+### СТРУКТУРА ВЫХОДА:
+{{
+    "title": "выбранное_название_колоды",
+    "cards": [
+        {{"q": "Вопрос или фраза с ...", "a": "Краткий ответ"}},
+        ...
+    ]
+}}"""
 
     completion = client.chat.completions.create(
         model="openai/gpt-4.1-nano",
+        response_format={ "type": "json_object" },
         messages=[
             {
                 "role": "system",
@@ -49,12 +132,12 @@ def make_card_topics(question: str) -> list[dict]:
             },
             {
                 "role": "user",
-                "content": question
+                "content": f"Тема для карточек: {base_topic}"
             },
         ],
-        max_tokens=1000
+        max_tokens=2000,
     )
 
-    card_topics = json.loads(completion.choices[0].message.content)
+    card_topics = json.loads(completion.choices[0].message.content.strip())
 
     return card_topics
